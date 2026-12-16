@@ -61,16 +61,16 @@ impl PersistentState {
     }
 
     pub fn load() -> Self {
-        if let Some(path) = Self::config_path() {
-            if path.exists() {
-                if let Ok(content) = fs::read_to_string(path) {
-                    if let Ok(state) = serde_json::from_str(&content) {
-                        return state;
-                    }
-                }
-            }
+        let Some(path) = Self::config_path() else {
+            return Self::default();
+        };
+        if !path.exists() {
+            return Self::default();
         }
-        Self::default()
+        let Ok(content) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&content).unwrap_or_default()
     }
 
     pub fn save(&self) {
@@ -81,4 +81,3 @@ impl PersistentState {
         }
     }
 }
-

@@ -1,5 +1,10 @@
-use crate::mpd_client::{DirEntry, MpdStatus, SongInfo};
+use crate::archive::{
+    candidate_music_bases, directory_fallback_candidates, read_mpd_music_directory,
+    resolve_archive_paths,
+};
+use crate::mpd_client::{DirEntry, MpdCommand, MpdController, MpdStatus, PlaybackState, SongInfo};
 use crate::state::PersistentState;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,104 +74,173 @@ impl AppState {
         }
     }
 
-    pub fn check_auto_archive(&mut self, controller: &mut crate::mpd_client::MpdController, delta_secs: f64) {
-        let current_file = self.status.current_song.as_ref().map(|s| s.file.clone());
-
-        // 1. Detect track transition: when track finishes or user switches tracks
-        if self.last_tracked_song != current_file {
-            if let Some(prev_file) = self.last_tracked_song.take() {
-                let accum_secs = self.persistent_state.listen_times_secs.get(&prev_file).copied().unwrap_or(0.0);
-                
-                let total_dur = self.queue.iter().find(|s| s.file == prev_file)
-                    .and_then(|s| s.duration)
-                    .map(|d| d.as_secs_f64())
-                    .unwrap_or(0.0);
-
-                if total_dur > 0.0 {
-                    let req_listens = self.persistent_state.auto_archive.required_listens as f64;
-                    let comp_ratio = self.persistent_state.auto_archive.completion_percent as f64 / 100.0;
-                    let total_req_secs = req_listens * comp_ratio * total_dur;
-
-                    if accum_secs >= total_req_secs && self.persistent_state.auto_archive.enabled {
-                        // Track completed listening quota! Archive now that it finished playing.
-                        if self.archive_file_on_disk(&prev_file, controller) {
-                            self.persistent_state.listen_times_secs.remove(&prev_file);
-                            self.persistent_state.play_counts.remove(&prev_file);
-                            self.set_notification(format!(
-                                "📦 Auto-archived completed track: '{}'",
-                                get_filename_fallback(&prev_file)
-                            ));
-                        }
-                    }
-                }
+    /// Loads `browser_path` or falls back to parent directories / Root if empty or missing.
+    pub fn load_initial_directory(&mut self, controller: &mut MpdController) {
+        let initial = self.browser_path.clone();
+        for candidate in directory_fallback_candidates(&initial) {
+            let entries = controller.fetch_directory(&candidate, self.show_hidden);
+            if entries.is_empty() && !candidate.is_empty() {
+                continue;
             }
-            self.last_tracked_song = current_file.clone();
-        }
-
-        // 2. Accumulate actual wall-clock playback duration while track is playing
-        if self.status.state == crate::mpd_client::PlaybackState::Playing {
-            if let Some(song) = self.status.current_song.clone() {
-                let file = song.file.clone();
-                let total_duration_secs = song.duration.map(|d| d.as_secs_f64()).unwrap_or(0.0);
-
-                if total_duration_secs > 0.0 {
-                    let entry = self.persistent_state.listen_times_secs.entry(file.clone()).or_insert(0.0);
-                    *entry += delta_secs;
-                    let accumulated_secs = *entry;
-
-                    let _req_listens = self.persistent_state.auto_archive.required_listens as f64;
-                    let completion_ratio = self.persistent_state.auto_archive.completion_percent as f64 / 100.0;
-                    let single_listen_req = completion_ratio * total_duration_secs;
-
-                    // Update estimated play count badge
-                    let current_plays = (accumulated_secs / single_listen_req).floor() as u32;
-                    self.persistent_state.play_counts.insert(file.clone(), current_plays);
-                }
+            if candidate != initial && !initial.is_empty() {
+                let target_label = if candidate.is_empty() {
+                    "Root"
+                } else {
+                    &candidate
+                };
+                self.set_notification(format!(
+                    "Folder '{}' unavailable; opened {}",
+                    initial, target_label
+                ));
             }
+            self.browser_path = candidate;
+            self.browser_entries = entries;
+            self.browser_selected = 0;
+            return;
         }
     }
 
-    fn archive_file_on_disk(&mut self, rel_path: &str, controller: &mut crate::mpd_client::MpdController) -> bool {
-        let home = match std::env::var("HOME") {
-            Ok(h) => h,
-            Err(_) => return false,
+    /// Attempts to restore the last played track and timestamp when `resume_mode` is enabled.
+    pub fn attempt_resume_playback(&mut self, controller: &mut MpdController) {
+        let Some(last_file) = self.persistent_state.last_file.clone() else {
+            return;
         };
-        let music_base = std::path::PathBuf::from(home).join("Music").join("immersionpod");
-        let src_path = music_base.join(rel_path);
-
-        if !src_path.exists() {
-            return false;
+        if controller
+            .execute(MpdCommand::AddPath(last_file.clone()))
+            .is_err()
+        {
+            self.set_notification(format!(
+                "Could not resume missing track: '{}'",
+                get_filename_fallback(&last_file)
+            ));
+            return;
         }
 
-        let file_name = match src_path.file_name() {
-            Some(n) => n,
-            None => return false,
+        self.queue = controller.fetch_queue();
+        self.update_filtered_indices();
+        if self.queue.is_empty() {
+            self.set_notification(format!(
+                "Could not resume track: '{}'",
+                get_filename_fallback(&last_file)
+            ));
+            return;
+        }
+
+        let last_secs = self.persistent_state.last_elapsed_secs;
+        if last_secs > 0 {
+            let _ = controller.execute(MpdCommand::SeekRelative(last_secs as i64));
+            self.set_notification(format!(
+                "📍 Resumed playback position: {:02}:{:02}",
+                last_secs / 60,
+                last_secs % 60
+            ));
+        } else {
+            self.set_notification("📍 Resumed last track!");
+        }
+    }
+
+    pub fn check_auto_archive(&mut self, controller: &mut MpdController, delta_secs: f64) {
+        let current_file = self.status.current_song.as_ref().map(|s| s.file.clone());
+        if self.last_tracked_song != current_file {
+            if let Some(prev_file) = self.last_tracked_song.take() {
+                self.try_archive_completed_track(&prev_file, controller);
+            }
+            self.last_tracked_song = current_file;
+        }
+
+        if self.status.state != PlaybackState::Playing {
+            return;
+        }
+        let Some(song) = self.status.current_song.clone() else {
+            return;
+        };
+        self.record_listen_progress(&song, delta_secs);
+    }
+
+    fn try_archive_completed_track(&mut self, prev_file: &str, controller: &mut MpdController) {
+        let accum_secs = self
+            .persistent_state
+            .listen_times_secs
+            .get(prev_file)
+            .copied()
+            .unwrap_or(0.0);
+        let total_dur = self
+            .queue
+            .iter()
+            .find(|s| s.file == prev_file)
+            .and_then(|s| s.duration)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        if total_dur <= 0.0 || !self.persistent_state.auto_archive.enabled {
+            return;
+        }
+
+        let req_listens = self.persistent_state.auto_archive.required_listens as f64;
+        let comp_ratio = self.persistent_state.auto_archive.completion_percent as f64 / 100.0;
+        if accum_secs < req_listens * comp_ratio * total_dur {
+            return;
+        }
+
+        if self.archive_file_on_disk(prev_file, controller) {
+            self.persistent_state.listen_times_secs.remove(prev_file);
+            self.persistent_state.play_counts.remove(prev_file);
+            self.set_notification(format!(
+                "📦 Auto-archived completed track: '{}'",
+                get_filename_fallback(prev_file)
+            ));
+        }
+    }
+
+    fn record_listen_progress(&mut self, song: &SongInfo, delta_secs: f64) {
+        let total_duration_secs = song.duration.map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        if total_duration_secs <= 0.0 {
+            return;
+        }
+
+        let entry = self
+            .persistent_state
+            .listen_times_secs
+            .entry(song.file.clone())
+            .or_insert(0.0);
+        *entry += delta_secs;
+        let accumulated_secs = *entry;
+
+        let completion_ratio = self.persistent_state.auto_archive.completion_percent as f64 / 100.0;
+        let single_listen_req = completion_ratio * total_duration_secs;
+        if single_listen_req > 0.0 {
+            let current_plays = (accumulated_secs / single_listen_req).floor() as u32;
+            self.persistent_state
+                .play_counts
+                .insert(song.file.clone(), current_plays);
+        }
+    }
+
+    fn archive_file_on_disk(&mut self, rel_path: &str, controller: &mut MpdController) -> bool {
+        let Ok(home_str) = std::env::var("HOME") else {
+            return false;
+        };
+        let home = PathBuf::from(home_str);
+        let bases = candidate_music_bases(&home, read_mpd_music_directory(&home));
+        let archive_dir_name = &self.persistent_state.auto_archive.archive_dir;
+        let Some((src_path, archive_dir)) =
+            resolve_archive_paths(rel_path, archive_dir_name, &bases)
+        else {
+            return false;
         };
 
-        let archive_dir_name = &self.persistent_state.auto_archive.archive_dir;
-        let archive_dir = music_base.join(archive_dir_name);
-        if let Err(_) = std::fs::create_dir_all(&archive_dir) {
+        let Some(file_name) = src_path.file_name() else {
+            return false;
+        };
+        if std::fs::create_dir_all(&archive_dir).is_err() {
             return false;
         }
 
         let dst_path = archive_dir.join(file_name);
-
-        // Try renaming or fallback to copy+delete
-        let moved = if std::fs::rename(&src_path, &dst_path).is_ok() {
-            true
-        } else if std::fs::copy(&src_path, &dst_path).is_ok() {
-            let _ = std::fs::remove_file(&src_path);
-            true
-        } else {
-            false
-        };
-
+        let moved = move_file(&src_path, &dst_path);
         if moved {
-            let _ = controller.execute(crate::mpd_client::MpdCommand::UpdateDb);
-            true
-        } else {
-            false
+            let _ = controller.execute(MpdCommand::UpdateDb);
         }
+        moved
     }
 
     pub fn save_current_state(&mut self) {
@@ -177,11 +251,9 @@ impl AppState {
         if let Some(song) = &self.status.current_song {
             self.persistent_state.last_file = Some(song.file.clone());
         }
-
         if let Some(elapsed) = self.status.elapsed {
             self.persistent_state.last_elapsed_secs = elapsed.as_secs();
         }
-
         self.persistent_state.save();
     }
 
@@ -190,10 +262,9 @@ impl AppState {
     }
 
     pub fn get_active_notification(&self) -> Option<&str> {
-        if let Some((msg, created)) = &self.notification {
-            if created.elapsed() < Duration::from_secs(3) {
-                return Some(msg.as_str());
-            }
+        let (msg, created) = self.notification.as_ref()?;
+        if created.elapsed() < Duration::from_secs(3) {
+            return Some(msg.as_str());
         }
         None
     }
@@ -224,10 +295,12 @@ impl AppState {
 
     pub fn selected_song_index(&self) -> Option<usize> {
         if self.search_mode || !self.search_query.is_empty() {
-            self.filtered_queue_indices
+            return self
+                .filtered_queue_indices
                 .get(self.playlist_selected)
-                .copied()
-        } else if self.playlist_selected < self.queue.len() {
+                .copied();
+        }
+        if self.playlist_selected < self.queue.len() {
             Some(self.playlist_selected)
         } else {
             None
@@ -237,11 +310,7 @@ impl AppState {
     pub fn next_item(&mut self) {
         match self.active_tab {
             ActiveTab::Playlist => {
-                let count = if self.search_mode || !self.search_query.is_empty() {
-                    self.filtered_queue_indices.len()
-                } else {
-                    self.queue.len()
-                };
+                let count = self.visible_queue_len();
                 if count > 0 && self.playlist_selected + 1 < count {
                     self.playlist_selected += 1;
                 }
@@ -259,26 +328,16 @@ impl AppState {
     pub fn prev_item(&mut self) {
         match self.active_tab {
             ActiveTab::Playlist => {
-                if self.playlist_selected > 0 {
-                    self.playlist_selected -= 1;
-                }
+                self.playlist_selected = self.playlist_selected.saturating_sub(1)
             }
-            ActiveTab::Browser => {
-                if self.browser_selected > 0 {
-                    self.browser_selected -= 1;
-                }
-            }
+            ActiveTab::Browser => self.browser_selected = self.browser_selected.saturating_sub(1),
         }
     }
 
     pub fn page_down(&mut self) {
         match self.active_tab {
             ActiveTab::Playlist => {
-                let count = if self.search_mode || !self.search_query.is_empty() {
-                    self.filtered_queue_indices.len()
-                } else {
-                    self.queue.len()
-                };
+                let count = self.visible_queue_len();
                 if count > 0 {
                     self.playlist_selected = (self.playlist_selected + 10).min(count - 1);
                 }
@@ -295,13 +354,30 @@ impl AppState {
     pub fn page_up(&mut self) {
         match self.active_tab {
             ActiveTab::Playlist => {
-                self.playlist_selected = self.playlist_selected.saturating_sub(10);
+                self.playlist_selected = self.playlist_selected.saturating_sub(10)
             }
-            ActiveTab::Browser => {
-                self.browser_selected = self.browser_selected.saturating_sub(10);
-            }
+            ActiveTab::Browser => self.browser_selected = self.browser_selected.saturating_sub(10),
         }
     }
+
+    fn visible_queue_len(&self) -> usize {
+        if self.search_mode || !self.search_query.is_empty() {
+            self.filtered_queue_indices.len()
+        } else {
+            self.queue.len()
+        }
+    }
+}
+
+fn move_file(src: &PathBuf, dst: &PathBuf) -> bool {
+    if std::fs::rename(src, dst).is_ok() {
+        return true;
+    }
+    if std::fs::copy(src, dst).is_ok() {
+        let _ = std::fs::remove_file(src);
+        return true;
+    }
+    false
 }
 
 fn get_filename_fallback(path: &str) -> String {
@@ -311,3 +387,5 @@ fn get_filename_fallback(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+#[cfg(test)]
+mod tests;

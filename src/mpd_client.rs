@@ -1,76 +1,10 @@
+mod types;
+
+pub use types::{DirEntry, MpdCommand, MpdStatus, PlaybackState, SongInfo};
+
 use anyhow::{Context, Result};
 use mpd::State as MpdPlayState;
 use std::time::Duration;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlaybackState {
-    Playing,
-    Paused,
-    Stopped,
-    Disconnected,
-}
-
-#[derive(Debug, Clone)]
-pub struct SongInfo {
-    pub id: u32,
-    pub pos: usize,
-    pub file: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub duration: Option<Duration>,
-}
-
-#[derive(Debug, Clone)]
-pub struct MpdStatus {
-    pub state: PlaybackState,
-    pub volume: i8,
-    pub repeat: bool,
-    pub random: bool,
-    pub single: bool,
-    pub elapsed: Option<Duration>,
-    pub total: Option<Duration>,
-    pub current_song: Option<SongInfo>,
-}
-
-impl Default for MpdStatus {
-    fn default() -> Self {
-        Self {
-            state: PlaybackState::Disconnected,
-            volume: -1,
-            repeat: false,
-            random: false,
-            single: false,
-            elapsed: None,
-            total: None,
-            current_song: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct DirEntry {
-    pub name: String,
-    pub path: String,
-    pub is_dir: bool,
-}
-
-pub enum MpdCommand {
-    TogglePause,
-    Next,
-    Prev,
-    ChangeVolume(i8),
-    PlayIndex(usize),
-    DeleteIndex(u32),
-    ClearQueue,
-    AddPath(String),
-    ImmersionMode(Option<String>),
-    ToggleSingle,
-    ToggleRandom,
-    ToggleRepeat,
-    SeekRelative(i64),
-    UpdateDb,
-}
 
 pub struct MpdController {
     addr: String,
@@ -100,18 +34,12 @@ impl MpdController {
         if !self.ensure_connected() {
             return MpdStatus::default();
         }
-
-        let client = match self.client.as_mut() {
-            Some(c) => c,
-            None => return MpdStatus::default(),
+        let Some(client) = self.client.as_mut() else {
+            return MpdStatus::default();
         };
-
-        let status = match client.status() {
-            Ok(s) => s,
-            Err(_) => {
-                self.client = None;
-                return MpdStatus::default();
-            }
+        let Ok(status) = client.status() else {
+            self.client = None;
+            return MpdStatus::default();
         };
 
         let state = match status.state {
@@ -119,25 +47,7 @@ impl MpdController {
             MpdPlayState::Pause => PlaybackState::Paused,
             MpdPlayState::Stop => PlaybackState::Stopped,
         };
-
-        let current_song = match client.currentsong() {
-            Ok(Some(song)) => {
-                let title = get_tag(&song.tags, "Title").unwrap_or_else(|| get_filename_fallback(&song.file));
-                let artist = get_tag(&song.tags, "Artist").unwrap_or_else(|| "Unknown Artist".into());
-                let album = get_tag(&song.tags, "Album").unwrap_or_else(|| "Unknown Album".into());
-
-                Some(SongInfo {
-                    id: song.place.as_ref().map(|p| p.id.0 as u32).unwrap_or(0),
-                    pos: song.place.as_ref().map(|p| p.pos as usize).unwrap_or(0),
-                    file: song.file.clone(),
-                    title,
-                    artist,
-                    album,
-                    duration: song.duration,
-                })
-            }
-            _ => None,
-        };
+        let current_song = client.currentsong().ok().flatten().map(song_to_info);
 
         MpdStatus {
             state,
@@ -155,31 +65,11 @@ impl MpdController {
         if !self.ensure_connected() {
             return Vec::new();
         }
-
-        let client = match self.client.as_mut() {
-            Some(c) => c,
-            None => return Vec::new(),
+        let Some(client) = self.client.as_mut() else {
+            return Vec::new();
         };
-
         match client.queue() {
-            Ok(songs) => songs
-                .into_iter()
-                .map(|song| {
-                    let title = get_tag(&song.tags, "Title").unwrap_or_else(|| get_filename_fallback(&song.file));
-                    let artist = get_tag(&song.tags, "Artist").unwrap_or_else(|| "Unknown Artist".into());
-                    let album = get_tag(&song.tags, "Album").unwrap_or_else(|| "Unknown Album".into());
-
-                    SongInfo {
-                        id: song.place.as_ref().map(|p| p.id.0 as u32).unwrap_or(0),
-                        pos: song.place.as_ref().map(|p| p.pos as usize).unwrap_or(0),
-                        file: song.file.clone(),
-                        title,
-                        artist,
-                        album,
-                        duration: song.duration,
-                    }
-                })
-                .collect(),
+            Ok(songs) => songs.into_iter().map(song_to_info).collect(),
             Err(_) => {
                 self.client = None;
                 Vec::new()
@@ -191,51 +81,23 @@ impl MpdController {
         if !self.ensure_connected() {
             return Vec::new();
         }
-
-        let client = match self.client.as_mut() {
-            Some(c) => c,
-            None => return Vec::new(),
+        let Some(client) = self.client.as_mut() else {
+            return Vec::new();
+        };
+        let Ok(list) = client.listfiles(path) else {
+            return Vec::new();
         };
 
-        let mut entries = Vec::new();
-        if let Ok(list) = client.listfiles(path) {
-            for (key, val) in list {
-                let is_dir = key == "directory";
-                let is_file = key == "file";
-
-                if is_dir || is_file {
-                    let name = std::path::Path::new(&val)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| val.clone());
-
-                    // Filter out hidden files/folders starting with '.' unless show_hidden is true
-                    if !show_hidden && name.starts_with('.') {
-                        continue;
-                    }
-
-                    // Construct full relative path for MPD add command
-                    let full_path = if path.is_empty() || val.starts_with(path) {
-                        val.clone()
-                    } else {
-                        format!("{}/{}", path.trim_end_matches('/'), val)
-                    };
-
-                    entries.push(DirEntry {
-                        name,
-                        path: full_path,
-                        is_dir,
-                    });
-                }
-            }
-        }
+        let mut entries: Vec<DirEntry> = list
+            .into_iter()
+            .filter_map(|(key, val)| parse_dir_entry(path, &key, val, show_hidden))
+            .collect();
 
         entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
             (true, false) => std::cmp::Ordering::Less,
             (false, true) => std::cmp::Ordering::Greater,
             _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         });
-
         entries
     }
 
@@ -243,169 +105,217 @@ impl MpdController {
         if !self.ensure_connected() {
             anyhow::bail!("MPD not connected");
         }
+        let initial_len = self.fetch_queue().len();
 
-        let initial_queue_len = self.fetch_queue().len();
-
-        // 1. Try pushing path directly to MPD
-        if let Some(client) = self.client.as_mut() {
-            let song = mpd::Song {
-                file: path.to_string(),
-                ..Default::default()
-            };
-            if client.push(song).is_ok() {
-                if self.fetch_queue().len() > initial_queue_len {
-                    return Ok(());
-                }
-            }
+        if self.try_push_single(path, initial_len) {
+            return Ok(());
+        }
+        if self.try_push_directory_entries(path, initial_len) {
+            return Ok(());
+        }
+        if self.retry_push_after_db_update(path, initial_len) {
+            return Ok(());
         }
 
-        // 2. If path is a directory, inspect directory entries and push files individually
+        anyhow::bail!("Failed to add '{}' to MPD queue", path)
+    }
+
+    fn try_push_single(&mut self, path: &str, initial_len: usize) -> bool {
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
+        let song = mpd::Song {
+            file: path.to_string(),
+            ..Default::default()
+        };
+        client.push(song).is_ok() && self.fetch_queue().len() > initial_len
+    }
+
+    fn try_push_directory_entries(&mut self, path: &str, initial_len: usize) -> bool {
         let entries = self.fetch_directory(path, false);
-        if !entries.is_empty() {
-            for entry in &entries {
-                if entry.is_dir {
-                    let _ = self.push_path_recursive(&entry.path);
-                } else if let Some(client) = self.client.as_mut() {
-                    let song = mpd::Song {
-                        file: entry.path.clone(),
-                        ..Default::default()
-                    };
-                    let _ = client.push(song);
-                }
-            }
-            if self.fetch_queue().len() > initial_queue_len {
-                return Ok(());
+        if entries.is_empty() {
+            return false;
+        }
+        for entry in &entries {
+            if entry.is_dir {
+                let _ = self.push_path_recursive(&entry.path);
+            } else if let Some(client) = self.client.as_mut() {
+                let song = mpd::Song {
+                    file: entry.path.clone(),
+                    ..Default::default()
+                };
+                let _ = client.push(song);
             }
         }
+        self.fetch_queue().len() > initial_len
+    }
 
-        // 3. If pushing failed (e.g. file is on disk but not yet indexed in MPD's DB), trigger MPD DB update & retry
+    fn retry_push_after_db_update(&mut self, path: &str, initial_len: usize) -> bool {
         if let Some(client) = self.client.as_mut() {
             let _ = client.update();
-            std::thread::sleep(Duration::from_millis(150));
-            let song = mpd::Song {
-                file: path.to_string(),
-                ..Default::default()
-            };
-            if client.push(song).is_ok() {
-                if self.fetch_queue().len() > initial_queue_len {
-                    return Ok(());
-                }
-            }
         }
-
-        let final_len = self.fetch_queue().len();
-        if final_len > initial_queue_len {
-            Ok(())
-        } else {
-            anyhow::bail!("Failed to add '{}' to MPD queue", path)
-        }
+        std::thread::sleep(Duration::from_millis(150));
+        self.try_push_single(path, initial_len)
     }
 
     pub fn execute(&mut self, cmd: MpdCommand) -> Result<()> {
         if !self.ensure_connected() {
             anyhow::bail!("MPD not connected");
         }
-
         match cmd {
-            MpdCommand::TogglePause => {
-                let client = self.client.as_mut().context("No MPD client")?;
-                let st = client.status()?;
-                match st.state {
-                    MpdPlayState::Play => client.pause(true)?,
-                    MpdPlayState::Pause => client.pause(false)?,
-                    MpdPlayState::Stop => client.play()?,
-                }
-            }
+            MpdCommand::TogglePause => self.toggle_pause()?,
             MpdCommand::Next => {
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.next();
+                if let Some(c) = self.client.as_mut() {
+                    let _ = c.next();
                 }
             }
             MpdCommand::Prev => {
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.prev();
+                if let Some(c) = self.client.as_mut() {
+                    let _ = c.prev();
                 }
             }
-            MpdCommand::ChangeVolume(delta) => {
-                if let Some(client) = self.client.as_mut() {
-                    let current = client.status().map(|s| s.volume).unwrap_or(50);
-                    let new_vol = (current + delta).clamp(0, 100);
-                    let _ = client.volume(new_vol);
-                }
-            }
+            MpdCommand::ChangeVolume(delta) => self.change_volume(delta),
             MpdCommand::PlayIndex(pos) => {
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.switch(pos as u32);
+                if let Some(c) = self.client.as_mut() {
+                    let _ = c.switch(pos as u32);
                 }
             }
             MpdCommand::DeleteIndex(id) => {
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.delete(mpd::Id(id));
+                if let Some(c) = self.client.as_mut() {
+                    let _ = c.delete(mpd::Id(id));
                 }
             }
             MpdCommand::ClearQueue => {
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.clear();
+                if let Some(c) = self.client.as_mut() {
+                    let _ = c.clear();
                 }
             }
-            MpdCommand::AddPath(path) => {
-                self.push_path_recursive(&path)?;
-            }
-            MpdCommand::ImmersionMode(target) => {
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.clear();
-                }
-
-                let path = target.unwrap_or_else(|| "".into());
-                let target_path = if path == "/" { "".into() } else { path };
-
-                self.push_path_recursive(&target_path)?;
-
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.random(true);
-                    let _ = client.repeat(true);
-                    let _ = client.play();
-                }
-            }
-            MpdCommand::ToggleSingle => {
-                if let Some(client) = self.client.as_mut() {
-                    let current = client.status().map(|s| s.single).unwrap_or(false);
-                    let _ = client.single(!current);
-                }
-            }
-            MpdCommand::ToggleRandom => {
-                if let Some(client) = self.client.as_mut() {
-                    let current = client.status().map(|s| s.random).unwrap_or(false);
-                    let _ = client.random(!current);
-                }
-            }
-            MpdCommand::ToggleRepeat => {
-                if let Some(client) = self.client.as_mut() {
-                    let current = client.status().map(|s| s.repeat).unwrap_or(false);
-                    let _ = client.repeat(!current);
-                }
-            }
-            MpdCommand::SeekRelative(seconds) => {
-                if let Some(client) = self.client.as_mut() {
-                    if let Ok(st) = client.status() {
-                        if let Some(elapsed) = st.elapsed {
-                            let new_secs = (elapsed.as_secs() as i64 + seconds).max(0);
-                            if let Some(place) = st.song {
-                                let _ = client.seek(place.pos as u32, new_secs as i64);
-                            }
-                        }
-                    }
-                }
-            }
+            MpdCommand::AddPath(path) => self.push_path_recursive(&path)?,
+            MpdCommand::ImmersionMode(target) => self.start_immersion_mode(target)?,
+            MpdCommand::ToggleSingle => self.toggle_flag(FlagKind::Single),
+            MpdCommand::ToggleRandom => self.toggle_flag(FlagKind::Random),
+            MpdCommand::ToggleRepeat => self.toggle_flag(FlagKind::Repeat),
+            MpdCommand::SeekRelative(seconds) => self.seek_relative(seconds),
             MpdCommand::UpdateDb => {
-                if let Some(client) = self.client.as_mut() {
-                    let _ = client.update()?;
+                if let Some(c) = self.client.as_mut() {
+                    let _ = c.update()?;
                 }
             }
         }
-
         Ok(())
     }
+
+    fn toggle_pause(&mut self) -> Result<()> {
+        let client = self.client.as_mut().context("No MPD client")?;
+        let st = client.status()?;
+        match st.state {
+            MpdPlayState::Play => client.pause(true)?,
+            MpdPlayState::Pause => client.pause(false)?,
+            MpdPlayState::Stop => client.play()?,
+        }
+        Ok(())
+    }
+
+    fn change_volume(&mut self, delta: i8) {
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let current = client.status().map(|s| s.volume).unwrap_or(50);
+        let _ = client.volume((current + delta).clamp(0, 100));
+    }
+
+    fn start_immersion_mode(&mut self, target: Option<String>) -> Result<()> {
+        if let Some(client) = self.client.as_mut() {
+            let _ = client.clear();
+        }
+        let path = target.unwrap_or_default();
+        let target_path = if path == "/" { String::new() } else { path };
+        self.push_path_recursive(&target_path)?;
+
+        if let Some(client) = self.client.as_mut() {
+            let _ = client.random(true);
+            let _ = client.repeat(true);
+            let _ = client.play();
+        }
+        Ok(())
+    }
+
+    fn toggle_flag(&mut self, kind: FlagKind) {
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let Ok(st) = client.status() else {
+            return;
+        };
+        let _ = match kind {
+            FlagKind::Single => client.single(!st.single),
+            FlagKind::Random => client.random(!st.random),
+            FlagKind::Repeat => client.repeat(!st.repeat),
+        };
+    }
+
+    fn seek_relative(&mut self, seconds: i64) {
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let Ok(st) = client.status() else {
+            return;
+        };
+        let (Some(elapsed), Some(place)) = (st.elapsed, st.song) else {
+            return;
+        };
+        let new_secs = (elapsed.as_secs() as i64 + seconds).max(0);
+        let _ = client.seek(place.pos, new_secs);
+    }
+}
+
+enum FlagKind {
+    Single,
+    Random,
+    Repeat,
+}
+
+fn song_to_info(song: mpd::Song) -> SongInfo {
+    let title = get_tag(&song.tags, "Title").unwrap_or_else(|| get_filename_fallback(&song.file));
+    let artist = get_tag(&song.tags, "Artist").unwrap_or_else(|| "Unknown Artist".into());
+    let album = get_tag(&song.tags, "Album").unwrap_or_else(|| "Unknown Album".into());
+
+    SongInfo {
+        id: song.place.as_ref().map(|p| p.id.0).unwrap_or(0),
+        pos: song.place.as_ref().map(|p| p.pos as usize).unwrap_or(0),
+        file: song.file,
+        title,
+        artist,
+        album,
+        duration: song.duration,
+    }
+}
+
+fn parse_dir_entry(path: &str, key: &str, val: String, show_hidden: bool) -> Option<DirEntry> {
+    let is_dir = key == "directory";
+    let is_file = key == "file";
+    if !is_dir && !is_file {
+        return None;
+    }
+
+    let name = std::path::Path::new(&val)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| val.clone());
+    if !show_hidden && name.starts_with('.') {
+        return None;
+    }
+
+    let full_path = if path.is_empty() || val.starts_with(path) {
+        val
+    } else {
+        format!("{}/{}", path.trim_end_matches('/'), val)
+    };
+    Some(DirEntry {
+        name,
+        path: full_path,
+        is_dir,
+    })
 }
 
 fn get_tag(tags: &[(String, String)], key: &str) -> Option<String> {
