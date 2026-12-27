@@ -51,8 +51,17 @@ struct Args {
     version_flag: Option<bool>,
 }
 
+mod self_update;
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let raw_args: Vec<String> = env::args().collect();
+    if raw_args.get(1).is_some_and(|a| a == "update") {
+        let yes = raw_args.iter().skip(2).any(|a| a == "-y" || a == "--yes");
+        self_update::run_update_cli(yes).map_err(|e| anyhow::anyhow!(e))?;
+        return Ok(());
+    }
+    let update_rx = self_update::spawn_background_check();
     let args = Args::parse();
     let mut controller = MpdController::new(resolve_mpd_address(&args.address));
     if args.immersion {
@@ -64,7 +73,9 @@ async fn main() -> Result<()> {
     run_event_loop(&mut terminal, &mut app, &mut controller)?;
     app.save_current_state();
 
-    restore_terminal(&mut terminal)
+    let res = restore_terminal(&mut terminal);
+    self_update::report_if_ready(update_rx);
+    res
 }
 
 fn resolve_mpd_address(arg_addr: &str) -> String {
