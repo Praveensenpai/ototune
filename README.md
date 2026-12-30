@@ -1,4 +1,4 @@
-# 🎵 ototune
+# ototune
 
 > **Minimalist, Blazing-Fast Aesthetic Rust TUI MPD Client Tailored for Daily Listening & AJATT Audio Immersion.**
 
@@ -19,35 +19,35 @@
 
 ---
 
-## ✨ Features
+## Features
 
-- 🎧 **Context-Aware AJATT Immersion**:
+- **Context-Aware AJATT Immersion**:
   - Press **`i`** inside any anime folder (e.g. `current` or `immersionpod`) to clear the queue, load, shuffle & loop **only that active folder**.
   - Press **`Shift+I` (`I`)** for full library immersion across your entire collection (`/`).
-- 📍 **Automatic Playback Position Persistence**:
+- **Automatic Playback Position Persistence**:
   - Automatically saves your exact audio timestamp (`08:42`), last played track, active folder, and preference toggles to `~/.config/ototune/state.json`.
   - Resumes exact playback position across app reboots (`m` toggle).
-- 🔀 **Dedicated Playback Controls**:
+- **Dedicated Playback Controls**:
   - Independent keybindings for Random (`r`), Repeat (`e`), Single track loop (`l`), Volume (`+`/`-`), and Seeking (`Right`/`Left`).
-- 🙈 **Smart Hidden File Filtering**:
+- **Smart Hidden File Filtering**:
   - Automatically filters out Syncthing metadata (`.stfolder`, `.stfolder.removed-*`) and dotfiles from your library view (`.` toggle key).
-- 🔍 **Live Search Filter**:
+- **Live Search Filter**:
   - Press `/` to perform instant live fuzzy search filtering across your queue.
-- 🎨 **Cute Dark Aesthetics**:
+- **Cute Dark Aesthetics**:
   - Soft pink/cyan color palette with Japanese font rendering and Unicode status indicators.
 
 ---
 
-## 📋 Requirements
+## Requirements
 
 - **MPD (Music Player Daemon)**: Running locally on `127.0.0.1:6600` (or configured via `MPD_HOST` / `MPD_PORT` environment variables).
 - **Terminal**: Modern UTF-8 terminal with Japanese font support (e.g., Alacritty, Kitty, WezTerm, Foot).
 
 ---
 
-## 🚀 Installation
+## Installation
 
-### 🪄 One-Liner (Recommended)
+### One-Liner (Recommended)
 
 Paste this into your terminal to install `ototune` automatically to `~/.local/bin/ototune`:
 
@@ -57,7 +57,7 @@ curl -sSL -H 'Cache-Control: no-cache' "https://raw.githubusercontent.com/Pravee
 
 <br>
 
-### 📦 Cargo Install
+### Cargo Install
 
 If you have Rust installed via `rustup`:
 
@@ -67,7 +67,7 @@ cargo install --git https://github.com/Praveensenpai/ototune.git --root ~/.local
 
 <br>
 
-### 🛠️ Building & Installing From Source
+### Building & Installing From Source
 
 ```bash
 git clone https://github.com/Praveensenpai/ototune.git
@@ -78,7 +78,7 @@ install -m 755 target/release/ototune ~/.local/bin/ototune
 
 ---
 
-## 📖 Usage & Command Line Options
+## Usage & Command Line Options
 
 ```bash
 # Launch ototune (normal player mode)
@@ -99,31 +99,31 @@ ototune -a 127.0.0.1:6600
 
 ---
 
-## ⌨️ Keyboard Shortcuts
+## Keyboard Shortcuts
 
 | Key | Action | Status Indicator |
 | :--- | :--- | :--- |
 | **`Tab`** | Toggle focus between Library Browser & Active Queue | — |
-| **`Space`** | Play / Pause toggle | `▶ PLAYING` / `⏸ PAUSED` |
-| **`i`** | Context Immersion (shuffles active folder or root) | `✨ 🎧 Shuffled Immersion: 'folder'` |
-| **`Shift+I` (`I`)** | Global Full Library Immersion (shuffles `/`) | `✨ 🎧 Global Full Library Immersion` |
+| **`Space`**| Play / Pause toggle | `▶ PLAYING` / ` PAUSED` |
+| **`i`**| Context Immersion (shuffles active folder or root) | `  Shuffled Immersion: 'folder'` |
+| **`Shift+I` (`I`)**| Global Full Library Immersion (shuffles `/`) | `  Global Full Library Immersion` |
 | **`m`** | Toggle **Resume Mode** (remembers exact timestamp) | `[Resume: ON]` / `[Resume: OFF]` |
 | **`r`** | Toggle **Random** playback | `[Random: ON]` / `[Random: OFF]` |
 | **`e`** | Toggle **Repeat** mode | `[Repeat: ON]` / `[Repeat: OFF]` |
 | **`l`** | Toggle **Single** track loop | `[Single: ON]` / `[Single: OFF]` |
-| **`.`** | Toggle showing hidden files (`.stfolder`, etc.) | `📂 Library [path] (All)` |
-| **`+` / `-`** | Volume Up / Down by 5% | `🔊 85%` |
-| **`Right` / `Left`** | Seek forward / backward by 5 seconds | `⏩ +5s` / `⏪ -5s` |
+| **`.`**| Toggle showing hidden files (`.stfolder`, etc.) | ` Library [path] (All)` |
+| **`+` / `-`**| Volume Up / Down by 5% | ` 85%` |
+| **`Right` / `Left`**| Seek forward / backward by 5 seconds | ` +5s` / ` -5s` |
 | **`Enter`** | Play track / Open directory / Queue folder | — |
 | **`d` / `Delete`** | Remove selected track from Queue | — |
 | **`c`** | Clear Queue | — |
-| **`/`** | Start Live Queue Search | `🔍 SEARCH: query█` |
+| **`/`**| Start Live Queue Search | ` SEARCH: query█` |
 | **`?`** | Help cheat-sheet modal overlay | — |
 | **`q`** | Quit | — |
 
 ---
 
-## ⚙️ Persistence & Configuration
+## Persistence & Configuration
 
 `ototune` automatically manages state persistence in `~/.config/ototune/state.json`:
 
@@ -139,7 +139,7 @@ ototune -a 127.0.0.1:6600
 
 ---
 
-## 🛠️ Architecture & Tech Stack
+## Architecture & Tech Stack
 
 | Component | Technology | Description |
 | :--- | :--- | :--- |
@@ -150,12 +150,12 @@ ototune -a 127.0.0.1:6600
 
 ---
 
-## 📜 License
+## License
 
 Distributed under the [MIT License](LICENSE).
 
 <br>
 
 <div align="center">
-  Made with 💖 by Praveen
+  Made with  by Praveen
 </div>
