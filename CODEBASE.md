@@ -64,7 +64,7 @@ Entrypoint ──> CLI/Parser ──> Domain Logic ──> Infra/IO
   fn handle_key_event (app : & mut AppState , controller : & mut MpdController , key : KeyEvent)
   ```
 
-### `src/main.rs` (Role: general, Lines: 178)
+### `src/main.rs` (Role: general, Lines: 197)
 - **Responsibility**: Core general logic in src/main.rs
 - **Imports**: use anyhow :: Result , use app :: AppState , use clap :: Parser , use crossterm :: { event :: { self , Event } , execute , terminal :: { disable_raw_mode , enable_raw_mode , EnterAlternateScreen , LeaveAlternateScreen } , } , use mpd_client :: { MpdCommand , MpdController } , use ratatui :: { backend :: CrosstermBackend , Terminal } , use std :: { env , io :: { stdout , Stdout } , time :: { Duration , Instant } , } 
 

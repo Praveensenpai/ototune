@@ -51,17 +51,25 @@ struct Args {
     version_flag: Option<bool>,
 }
 
-mod self_update;
+const UPDATE: koushin::UpdateConfig = koushin::UpdateConfig::new(
+    "Praveensenpai/ototune",
+    "ototune",
+    env!("CARGO_PKG_VERSION"),
+    "OTOTUNE_NO_UPDATE_CHECK",
+)
+.with_preferred_asset(koushin::PreferredAsset::linux_x86_64(
+    "ototune-linux-x86_64.tar.gz",
+));
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let raw_args: Vec<String> = env::args().collect();
     if raw_args.get(1).is_some_and(|a| a == "update") {
         let yes = raw_args.iter().skip(2).any(|a| a == "-y" || a == "--yes");
-        self_update::run_update_cli(yes).map_err(|e| anyhow::anyhow!(e))?;
+        koushin::run_update_cli(&UPDATE, yes).map_err(|e| anyhow::anyhow!(e))?;
         return Ok(());
     }
-    let update_rx = self_update::spawn_background_check();
+    let update_rx = koushin::spawn_background_check(&UPDATE);
     let args = Args::parse();
     let mut controller = MpdController::new(resolve_mpd_address(&args.address));
     if args.immersion {
@@ -74,7 +82,7 @@ async fn main() -> Result<()> {
     app.save_current_state();
 
     let res = restore_terminal(&mut terminal);
-    self_update::report_if_ready(update_rx);
+    koushin::report_if_ready(&UPDATE, update_rx);
     res
 }
 
